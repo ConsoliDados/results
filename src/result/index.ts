@@ -1,1 +1,1 @@
-export { Err, Ok, Result } from "./result";
+export { type Bind, Err, Ok, Result } from "./result";

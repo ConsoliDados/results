@@ -1,38 +1,28 @@
-import type { Ok } from "./ok";
-import type { Err } from "./err";
 import type { Option } from "@/option";
-
-type OkType<T> = [T] extends [never] ? never : T;
-type ErrType<E> = [E] extends [never] ? never : E;
-
-/**
- * Helper type that converts string errors to Error type,
- * but preserves all other types as-is.
- */
-// type InferredErrorType<E> = E extends string ? Error : E;
+import type { Err } from "./err";
+import type { Ok } from "./ok";
 
 /**
  * Represents the result of an operation that can either succeed (`Ok`) or fail (`Err`).
+ * Both members carry both type parameters, so methods called on the union keep their types.
  */
-// export type Result<T, E> = Ok<OkType<T>> | Err<InferredErrorType<ErrType<E>>>;
-export type Result<T, E> = Ok<OkType<T>> | Err<ErrType<E>>;
+export type Result<T, E> = Ok<T, E> | Err<E, T>;
 
 /**
  * Represents the result methods that must be implemented for success (`Ok`) or failure (`Err`).
  */
 export interface ResultDefinition<T = never, E = never> {
-  isOk(): this is Ok<T>;
-  isErr(): this is Err<E>;
+  isOk(): this is Ok<T, E>;
+  isErr(): this is Err<E, T>;
   unwrap(): T;
   unwrapErr(): E;
   value(): T | E;
-  map<U>(fn: (value: T) => U): ResultDefinition<U, E>;
-  flatMap<U>(fn: (value: T) => ResultDefinition<U, E>): ResultDefinition<U, E>;
-  mapErr<U>(fn: (err: E) => U): ResultDefinition<T, U>;
+  map<U>(fn: (value: T) => U): Result<U, E>;
+  flatMap<U, F = E>(fn: (value: T) => Result<U, F>): Result<U, E | F>;
+  mapErr<F>(fn: (err: E) => F): Result<T, F>;
   unwrapOr<U>(defaultValue: U): T | U;
   unwrapOrElse<U>(fn: (error: E) => U): T | U;
-  orElse<F>(
-    fn: (error: E) => ResultDefinition<T, F>,
-  ): ResultDefinition<T, E | F>;
+  orElse<F, U = T>(fn: (error: E) => Result<U, F>): Result<T | U, F>;
   ok(): Option<T>;
+  safeUnwrap(): Generator<Err<E, never>, T, unknown>;
 }
