@@ -1,9 +1,10 @@
-import type { Option } from "../option";
+import type { Option as _Option } from "../option";
 import type {
   None as NoneType,
   Some as SomeType,
 } from "../option/__internal__/return-types";
-import type { Result } from "../result";
+import type { Result as _Result } from "../result";
+import type { ResultNamespace } from "../result/result";
 import type {
   Err as ErrType,
   Ok as OkType,
@@ -36,9 +37,21 @@ type MatchCases<T, R, HasDefault extends boolean = false> = (HasDefault extends 
   (HasDefault extends true ? { default: () => R } : {});
 
 declare global {
+  /**
+   * The result of an operation that can succeed (`Ok`) or fail (`Err`).
+   * Global with `"types": ["@consolidados/results/globals"]` — no per-file import.
+   */
+  type Result<T, E> = OkType<T, E> | ErrType<E, T>;
+
+  /** A value that may be absent (`Some` or `None`). Global like `Result`. */
+  type Option<T> = SomeType<T> | NoneType;
+
+  /** `Result.fromPromise`, `Result.fromThrowable`, `Result.do`, `Result.safeTry`. */
+  const Result: ResultNamespace;
+
   // Overload for Result type
   export function match<T, E, ROk, RErr>(
-    matcher: Result<T, E>,
+    matcher: _Result<T, E>,
     cases: {
       Ok: (value: T) => ROk;
       Err: (error: E) => RErr;
@@ -47,7 +60,7 @@ declare global {
 
   // Overload for Option type
   export function match<T, RSome, RNone>(
-    matcher: Option<T>,
+    matcher: _Option<T>,
     cases: {
       Some: (value: T) => RSome;
       None: () => RNone;
@@ -112,7 +125,7 @@ declare global {
    * console.log(result.isOk()); // true
    * console.log(result.unwrap()); // 42
    */
-  function Ok<T>(value: T): OkType<T>;
+  function Ok<T, E = never>(value: T): OkType<T, E>;
 
   /**
    * Creates a new `Err` instance, representing a failed result.
@@ -124,7 +137,7 @@ declare global {
    * console.log(result.isErr()); // true
    * console.log(result.unwrapErr()); // "Something went wrong"
    */
-  function Err<E>(error: E): ErrType<E>;
+  function Err<E, T = never>(error: E): ErrType<E, T>;
 
   /**
    * creates a new `Some` instance, representing some value.

@@ -27,7 +27,8 @@ npm install @consolidados/results
 
 ### Global Availability (Recommended)
 
-For cleaner code, make `Ok`, `Err`, `Some`, `None`, and `match` globally available:
+For cleaner code, make `Ok`, `Err`, `Some`, `None`, `match`, the `Result` helpers and the
+`Result<T, E>` / `Option<T>` types globally available:
 
 1. **Configure `tsconfig.json`:**
 
@@ -48,9 +49,14 @@ import "@consolidados/results";
 Now use them anywhere without imports:
 
 ```typescript
-const result = Ok(42);
-const option = Some("hello");
+const result: Result<number, string> = Ok(42);
+const option: Option<string> = Some("hello");
+const user = await Result.fromPromise(db.findUser(id), (cause) => ({ Db: { cause } }));
 ```
+
+The `tsconfig` entry brings the types; the import registers the values at runtime. A test
+runner loads files on its own, so add the same import to its setup/preload file (Vitest
+`setupFiles`, Bun `preload`, `node --import`).
 
 ### Monorepo / workspace setup
 
@@ -62,24 +68,17 @@ on that.
 **1. Create a shared package, e.g. `packages/types`:**
 
 `packages/types/src/globals.ts` — runtime side-effect (registers
-`Ok`, `Err`, `Some`, `None`, `match` on `globalThis`):
+`Ok`, `Err`, `Some`, `None`, `match`, `Result` on `globalThis`):
 
 ```typescript
 import "@consolidados/results";
 ```
 
-`packages/types/src/globals-types.d.ts` — ambient TypeScript types so
-`Result<T, E>` and `Option<T>` work without per-file imports:
+`packages/types/src/globals-types.d.ts` — points at the library's own global types
+(no redeclaration, so nothing can drift or clash):
 
 ```typescript
-import type { Option as _Option, Result as _Result } from "@consolidados/results";
-
-declare global {
-  type Result<T, E> = _Result<T, E>;
-  type Option<T> = _Option<T>;
-}
-
-export {};
+/// <reference types="@consolidados/results/globals" />
 ```
 
 `packages/types/package.json` — expose both as subpath exports:
@@ -87,7 +86,7 @@ export {};
 ```json
 {
   "name": "@your-org/types",
-  "dependencies": { "@consolidados/results": "^0.5.0" },
+  "dependencies": { "@consolidados/results": "^0.6.0" },
   "exports": {
     "./globals": "./src/globals.ts",
     "./globals-types": "./src/globals-types.d.ts"
@@ -113,9 +112,23 @@ export {};
 import "@your-org/types/globals";
 ```
 
-Now every file in that workspace can use `Ok`, `Err`, `Some`, `None`, `match`,
-`Result<T, E>`, and `Option<T>` without any import — and the wiring lives in
-one place.
+Now every file in that workspace can use `Ok`, `Err`, `Some`, `None`, `match`, `Result`,
+`Result<T, E>`, and `Option<T>` without any import — and the wiring lives in one place.
+
+> **Bun with isolated `node_modules`:** if `compilerOptions.types` does not resolve the
+> workspace subpath, add the `.d.ts` to the tsconfig `include` instead. Same effect.
+
+### Upgrading from 0.5
+
+- **Delete your own `declare global { type Result …; type Option … }` file.** The library
+  declares them now, and two declarations of the same global type are a
+  "Duplicate identifier" error. In a monorepo, replace it with the one-line
+  `/// <reference types="@consolidados/results/globals" />` above.
+- `Ok` and `Err` now carry both type parameters (`Ok<T, E = never>`, `Err<E, T = never>`).
+  Existing annotations keep their meaning: `Err<string>` is still "an error of type string".
+- `map`, `flatMap`, `mapErr` and `orElse` return `Result` (they returned the internal
+  `ResultDefinition`), so chains type-check: `parse(a).flatMap(save)` is a
+  `Result<Saved, ParseError | SaveError>`.
 
 ## Quick Start
 
@@ -312,6 +325,7 @@ if (result.isErr()) {
 
 **Converting:**
 - `ok()` - Convert to Option<T>
+- `safeUnwrap()` - For `Result.safeTry` (`yield* result.safeUnwrap()`)
 
 #### Examples
 
@@ -523,6 +537,64 @@ const area = match(
 );
 ```
 
+## Code that throws, and early returns
+
+### Wrapping a promise or a throwing call
+
+At the edge (a database driver, an HTTP client, `JSON.parse`), turn a throw into an `Err`
+once, with your own error type:
+
+```typescript
+const row = await Result.fromPromise(db.users.findById(id), (cause) => DbError.Query(cause));
+const config = Result.fromThrowable(() => JSON.parse(raw), () => ConfigError.InvalidJson());
+```
+
+`fromPromise` takes any thenable, so query builders work as they are. Only wrap the failures
+someone will handle; an outage can still reach your framework's error handler.
+
+### `Result.do` — early return without nesting
+
+`bind(result)` gives the value of an `Ok`; on the first `Err`, the block returns that `Err`.
+The error type comes from the declared return type, and `bind` only accepts that type.
+
+```typescript
+function total(a: string, b: string): Result<number, ParseError> {
+  return Result.do((bind) => Ok(bind(parse(a)) + bind(parse(b))));
+}
+
+function updateEmail(input: Input): Promise<Result<User, UpdateEmailError>> {
+  return Result.doAsync(async (bind) => {
+    const email = bind(parseEmail(input.email));
+    const user = bind(await findUser(input.userId));
+    return Ok(await save({ ...user, email }));
+  });
+}
+```
+
+Use `Result.do` for a synchronous block and `Result.doAsync` for an `async` one. (They are
+two names because TypeScript fixes the type of `bind` from the first overload it tries, so
+one overloaded name would type one of the two cases wrong.)
+
+`bind` leaves the block by throwing a private marker that only its own `Result.do` catches.
+If code inside the block swallows it with a broad `try/catch`, the block still returns the
+first `Err`, and any later `bind` leaves again. Other exceptions pass through untouched.
+
+### `Result.safeTry` — the same with a generator
+
+Like Rust's `?`, with no exceptions at all; the error type is the union of everything
+unwrapped, inferred:
+
+```typescript
+const sum = Result.safeTry(function* () {
+  const a = yield* parse(x).safeUnwrap();
+  const b = yield* fetchLimit().safeUnwrap(); // another error type: the union is inferred
+  return Ok(a + b);
+});
+```
+
+`async function*` works too and returns a `Promise`. A `finally` in the block runs when it
+stops at an `Err`.
+
 ## Real-World Examples
 
 ### API Error Handling with Const Objects
@@ -669,6 +741,17 @@ match(result, {
 | `mapErr(fn)` | Transform Err value |
 | `orElse(fn)` | Recover from errors |
 | `ok()` | Convert to Option<T> |
+| `safeUnwrap()` | Generator for `Result.safeTry` |
+
+**Helpers on `Result`:**
+
+| Helper | Description |
+|--------|-------------|
+| `Result.fromPromise(promise, onError)` | Await; a rejection becomes `Err(onError(cause))` |
+| `Result.fromThrowable(fn, onError)` | Run `fn`; a throw becomes `Err(onError(cause))` |
+| `Result.do((bind) => …)` | Synchronous block with early return on the first `Err` |
+| `Result.doAsync(async (bind) => …)` | The same for an `async` block |
+| `Result.safeTry(function* () { … })` | Early return with `yield* r.safeUnwrap()` (sync or async) |
 
 ### Option<T>
 
@@ -814,7 +897,8 @@ MIT
 
 **General:**
 - [ ] Async versions (AsyncResult, AsyncOption)
-- [ ] Do notation / for comprehensions
+- [x] Do notation (`Result.do`, `Result.doAsync`, `Result.safeTry`)
+- [x] Wrapping throwing code (`Result.fromPromise`, `Result.fromThrowable`)
 - [ ] More utility functions
 
 ## Credits

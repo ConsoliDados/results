@@ -1,7 +1,7 @@
 import type { None as NoneType } from "./none";
 import type { Option } from "./option";
 import { None } from "../../option";
-import { Ok } from "@/result";
+import { Ok, type Result } from "@/result";
 
 // Hidden discriminant tag for O(1) dispatch in `match`.
 // Symbol.for ensures the same global symbol regardless of bundling.
@@ -99,8 +99,8 @@ export class Some<T> {
    * @param _error The error value to use if this is `None` (ignored since this is `Some`).
    * @returns An `Ok` result containing the value from this `Some`.
    */
-  okOr<E>(_error: E) {
-    return Ok(this._value);
+  okOr<E>(_error: E): Result<T, E> {
+    return Ok<T, E>(this._value);
   }
 
   /**

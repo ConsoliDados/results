@@ -1,7 +1,7 @@
 import type { Some } from "./some";
 import type { Option } from "./option";
 import { None as NoneFactory } from "../../option";
-import { Err } from "@/result";
+import { Err, type Result } from "@/result";
 
 // Hidden discriminant tag for O(1) dispatch in `match`.
 // Symbol.for ensures the same global symbol regardless of bundling.
@@ -94,8 +94,8 @@ export class None {
    * @param error The error value to use.
    * @returns An `Err` result containing the provided error.
    */
-  okOr<E>(error: E) {
-    return Err(error);
+  okOr<E>(error: E): Result<never, E> {
+    return Err<E, never>(error);
   }
 
   /**
