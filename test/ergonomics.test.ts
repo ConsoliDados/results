@@ -207,3 +207,98 @@ describe("Result.safeTry", () => {
     expect(r.unwrap()).toBe(6);
   });
 });
+
+describe("from: converts the error that leaves the block", () => {
+  type AppError = { App: { code: string } };
+  const app = (code: string): AppError => ({ App: { code } });
+  let calls = 0;
+  const from = (error: ParseError | DbError): AppError => {
+    calls++;
+    return app("Db" in error ? "db" : "parse");
+  };
+  const load = async (id: string): Promise<Result<number, DbError>> =>
+    id === "1" ? Ok(10) : Err({ Db: { cause: "missing" } });
+  const other = Err("other") as Result<number, "other">;
+
+  beforeEach(() => {
+    calls = 0;
+  });
+
+  const blocks = {
+    doAsync: (a: string, id: string): Promise<Result<number, AppError>> =>
+      Result.doAsync(from, async (bind) => {
+        const sum = bind(parse(a)) + bind(await load(id));
+        return sum > 100 ? Err(app("too much")) : Ok(sum);
+      }),
+    safeTry: (a: string, id: string): Promise<Result<number, AppError>> =>
+      Result.safeTry(from, async function* () {
+        const n = yield* parse(a).safeUnwrap();
+        const sum = n + (yield* (await load(id)).safeUnwrap());
+        return sum > 100 ? Err(app("too much")) : Ok(sum);
+      }),
+  };
+
+  it.each(
+    Object.entries(blocks),
+  )("%s: converts each source error once, and not a returned Err", async (_name, block) => {
+    expect((await block("1", "1")).unwrap()).toBe(11);
+    expect((await block("500", "1")).unwrapErr()).toEqual(app("too much"));
+    expect(calls).toBe(0);
+    expect((await block("x", "1")).unwrapErr()).toEqual(app("parse"));
+    expect((await block("1", "2")).unwrapErr()).toEqual(app("db"));
+    expect(calls).toBe(2);
+  });
+
+  it("works in the synchronous blocks", () => {
+    const viaDo = (a: string): Result<number, AppError> =>
+      Result.do(from, (bind) => Ok(bind(parse(a))));
+    const viaTry = (a: string) =>
+      Result.safeTry(from, function* () {
+        return Ok(yield* parse(a).safeUnwrap());
+      });
+    expectTypeOf(viaTry).returns.toEqualTypeOf<Result<number, AppError>>();
+    for (const block of [viaDo, viaTry]) {
+      expect(block("1").unwrap()).toBe(1);
+      expect(block("x").unwrapErr()).toEqual(app("parse"));
+    }
+  });
+
+  it("do: a swallowed escape still returns the converted error, converted once", () => {
+    const r = Result.do(from, (bind) => {
+      try {
+        bind(parse("x"));
+      } catch {}
+      return Ok(bind(parse("1")));
+    });
+    expect(r.unwrapErr()).toEqual(app("parse"));
+    expect(calls).toBe(1);
+  });
+
+  it("safeTry: runs finally, and a returned Err joins the error union", () => {
+    let cleaned = false;
+    const r = Result.safeTry(from, function* () {
+      try {
+        const n = yield* parse("x").safeUnwrap();
+        return n > 1 ? Err("big" as const) : Ok(n);
+      } finally {
+        cleaned = true;
+      }
+    });
+    expectTypeOf(r).toEqualTypeOf<Result<number, AppError | "big">>();
+    expect(r.unwrapErr()).toEqual(app("parse"));
+    expect(cleaned).toBe(true);
+  });
+
+  it("an error that from does not accept does not compile", () => {
+    // @ts-expect-error "other" is not a ParseError or a DbError
+    Result.do(from, (bind) => Ok(bind(Ok(1) as typeof other)));
+    // @ts-expect-error the same for safeTry
+    Result.safeTry(from, function* () {
+      return Ok(yield* (Ok(1) as typeof other).safeUnwrap());
+    });
+    // @ts-expect-error a returned Err is not converted, so it must be an AppError
+    const raw: Result<number, AppError> = Result.do(from, () => parse("x"));
+    expect(raw.isErr()).toBe(true);
+    expect(calls).toBe(0);
+  });
+});
