@@ -593,7 +593,7 @@ const sum = Result.safeTry(function* () {
 ```
 
 `async function*` works too and returns a `Promise`. A `finally` in the block runs when it
-stops at an `Err`.
+stops at an `Err`, and an async one finishes before the result comes back.
 
 ### Converting the error on the way out (`from`)
 

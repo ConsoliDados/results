@@ -208,6 +208,37 @@ describe("Result.safeTry", () => {
   });
 });
 
+describe("Result.safeTry async: cleanup", () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+
+  it("waits for an async finally before it returns the Err", async () => {
+    let cleaned = false;
+    const r = await Result.safeTry(async function* () {
+      try {
+        return Ok(yield* parse("x").safeUnwrap());
+      } finally {
+        await tick();
+        cleaned = true;
+      }
+    });
+    expect(cleaned).toBe(true);
+    expect(r.unwrapErr()).toEqual({ NotANumber: { input: "x" } });
+  });
+
+  it("a finally that fails rejects the promise that the caller holds", async () => {
+    const r = Result.safeTry(async function* () {
+      try {
+        return Ok(yield* parse("x").safeUnwrap());
+      } finally {
+        await tick();
+        // biome-ignore lint/correctness/noUnsafeFinally: the failing cleanup is the case under test
+        throw new Error("cleanup failed");
+      }
+    });
+    await expect(r).rejects.toThrow("cleanup failed");
+  });
+});
+
 describe("from: converts the error that leaves the block", () => {
   type AppError = { App: { code: string } };
   const app = (code: string): AppError => ({ App: { code } });

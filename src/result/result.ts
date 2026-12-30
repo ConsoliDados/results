@@ -225,19 +225,21 @@ function safeTry(
 ): ResultType<unknown, unknown> | Promise<ResultType<unknown, unknown>> {
   const [from, body] = args.length === 1 ? [undefined, args[0]] : args;
   const it = body();
-  const settle = (
-    step: IteratorResult<ErrType<unknown, never>, ResultType<unknown, unknown>>,
-  ): ResultType<unknown, unknown> => {
-    if (step.done) return step.value;
-    void it.return(undefined as never); // runs the block's `finally`, if any
-    return from
-      ? new ErrType(from(step.value.unwrapErr() as never))
-      : step.value;
-  };
-  const first = it.next();
-  return isThenable(first)
-    ? Promise.resolve(first).then(settle)
-    : settle(first);
+  const leave = (err: ErrType<unknown, never>): ResultType<unknown, unknown> =>
+    from ? new ErrType(from(err.unwrapErr() as never)) : err;
+  // On an `Err`, `it.return` runs the block's `finally`, if any, before the result goes out.
+  if (Symbol.asyncIterator in it) {
+    return (async () => {
+      const step = await it.next();
+      if (step.done) return step.value;
+      await it.return(undefined as never);
+      return leave(step.value);
+    })();
+  }
+  const step = it.next();
+  if (step.done) return step.value;
+  it.return(undefined as never);
+  return leave(step.value);
 }
 
 /**

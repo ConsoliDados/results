@@ -44,6 +44,7 @@
   "scripts": {
     "build": "rm -rf dist && tsup",
     "test": "vitest run",
+    "typecheck": "tsc --noEmit",
     "bench": "vitest bench --run",
     "format-and-lint": "biome check .",
     "format-and-lint:fix": "biome check . --write"
