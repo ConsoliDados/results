@@ -102,26 +102,51 @@ const isThenable = (value: unknown): value is PromiseLike<unknown> =>
  */
 function doBlock<T, E>(
   body: (bind: Bind<NoInfer<E>>) => ResultType<T, NoInfer<E>>,
-): ResultType<T, E> {
-  return runDo(body) as ResultType<T, E>;
+): ResultType<T, E>;
+/**
+ * With `from` first, `bind` accepts the errors that `from` knows and converts the one that
+ * leaves the block, like Rust's `?` with `From`. A returned `Err` is not converted.
+ * @example
+ * return Result.do(CheckoutError.from, (bind) => Ok(bind(Order.create(email)))); // OrderError -> CheckoutError
+ */
+function doBlock<T, S, E>(
+  from: (error: S) => E,
+  body: (bind: Bind<NoInfer<S>>) => ResultType<T, NoInfer<E>>,
+): ResultType<T, E>;
+function doBlock(...args: DoArgs): unknown {
+  return args.length === 1 ? runDo(args[0]) : runDo(args[1], args[0]);
 }
 
 /** `Result.do` for an async block: same rules, returns a `Promise`. */
 function doAsync<T, E>(
   body: (bind: Bind<NoInfer<E>>) => Promise<ResultType<T, NoInfer<E>>>,
-): Promise<ResultType<T, E>> {
-  return runDo(body) as Promise<ResultType<T, E>>;
+): Promise<ResultType<T, E>>;
+/** With `from` first, converts the error that leaves through `bind`: see `Result.do`. */
+function doAsync<T, S, E>(
+  from: (error: S) => E,
+  body: (bind: Bind<NoInfer<S>>) => Promise<ResultType<T, NoInfer<E>>>,
+): Promise<ResultType<T, E>>;
+function doAsync(...args: DoArgs): unknown {
+  return args.length === 1 ? runDo(args[0]) : runDo(args[1], args[0]);
 }
+
+type DoBody = (
+  bind: Bind<unknown>,
+) => ResultType<unknown, unknown> | Promise<ResultType<unknown, unknown>>;
+type DoArgs = [body: DoBody] | [from: (error: never) => unknown, body: DoBody];
 
 function runDo<T, E>(
   body: (bind: Bind<E>) => ResultType<T, E> | Promise<ResultType<T, E>>,
+  from?: (error: never) => E,
 ): ResultType<T, E> | Promise<ResultType<T, E>> {
   const run = {};
   let escaped: ErrType<E, T> | undefined;
   const bind: Bind<E> = (result) => {
     if (escaped) throw new BindEscape(run, escaped);
     if (result.isOk()) return result.value();
-    escaped = result as unknown as ErrType<E, T>;
+    escaped = (from
+      ? new ErrType(from(result.unwrapErr() as never))
+      : result) as unknown as ErrType<E, T>;
     throw new BindEscape(run, escaped);
   };
   const finish = (out: ResultType<T, E>): ResultType<T, E> => escaped ?? out;
@@ -169,6 +194,10 @@ type SafeTryResult<Y, R> = ResultType<
   YieldedErr<Y> | ReturnedErr<R>
 >;
 
+type SafeTryBody = () =>
+  | Generator<ErrType<unknown, never>, ResultType<unknown, unknown>>
+  | AsyncGenerator<ErrType<unknown, never>, ResultType<unknown, unknown>>;
+
 function safeTry<
   Y extends ErrType<unknown, never>,
   R extends ResultType<unknown, unknown>,
@@ -177,23 +206,40 @@ function safeTry<
   Y extends ErrType<unknown, never>,
   R extends ResultType<unknown, unknown>,
 >(body: () => Generator<Y, R>): SafeTryResult<Y, R>;
+/**
+ * With `from` first, converts the error that leaves through `yield*`. A returned `Err` is
+ * not converted, and its type joins the union.
+ */
+function safeTry<S, E, R extends ResultType<unknown, unknown>>(
+  from: (error: S) => E,
+  body: () => AsyncGenerator<ErrType<NoInfer<S>, never>, R>,
+): Promise<ResultType<ReturnedOk<R>, E | ReturnedErr<R>>>;
+function safeTry<S, E, R extends ResultType<unknown, unknown>>(
+  from: (error: S) => E,
+  body: () => Generator<ErrType<NoInfer<S>, never>, R>,
+): ResultType<ReturnedOk<R>, E | ReturnedErr<R>>;
 function safeTry(
-  body: () =>
-    | Generator<ErrType<unknown, never>, ResultType<unknown, unknown>>
-    | AsyncGenerator<ErrType<unknown, never>, ResultType<unknown, unknown>>,
+  ...args:
+    | [body: SafeTryBody]
+    | [from: (error: never) => unknown, body: SafeTryBody]
 ): ResultType<unknown, unknown> | Promise<ResultType<unknown, unknown>> {
+  const [from, body] = args.length === 1 ? [undefined, args[0]] : args;
   const it = body();
-  const settle = (
-    step: IteratorResult<ErrType<unknown, never>, ResultType<unknown, unknown>>,
-  ): ResultType<unknown, unknown> => {
-    if (step.done) return step.value;
-    void it.return(undefined as never); // runs the block's `finally`, if any
-    return step.value;
-  };
-  const first = it.next();
-  return isThenable(first)
-    ? Promise.resolve(first).then(settle)
-    : settle(first);
+  const leave = (err: ErrType<unknown, never>): ResultType<unknown, unknown> =>
+    from ? new ErrType(from(err.unwrapErr() as never)) : err;
+  // On an `Err`, `it.return` runs the block's `finally`, if any, before the result goes out.
+  if (Symbol.asyncIterator in it) {
+    return (async () => {
+      const step = await it.next();
+      if (step.done) return step.value;
+      await it.return(undefined as never);
+      return leave(step.value);
+    })();
+  }
+  const step = it.next();
+  if (step.done) return step.value;
+  it.return(undefined as never);
+  return leave(step.value);
 }
 
 /**
