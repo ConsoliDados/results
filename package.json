@@ -1,6 +1,6 @@
 {
   "name": "@consolidados/results",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "packageManager": "pnpm@11.4.0",
   "description": "Result types, ease and simple",
   "main": "./dist/index.js",
@@ -44,6 +44,7 @@
   "scripts": {
     "build": "rm -rf dist && tsup",
     "test": "vitest run",
+    "typecheck": "tsc --noEmit",
     "bench": "vitest bench --run",
     "format-and-lint": "biome check .",
     "format-and-lint:fix": "biome check . --write"

@@ -593,7 +593,33 @@ const sum = Result.safeTry(function* () {
 ```
 
 `async function*` works too and returns a `Promise`. A `finally` in the block runs when it
-stops at an `Err`.
+stops at an `Err`, and an async one finishes before the result comes back.
+
+### Converting the error on the way out (`from`)
+
+In Rust, `?` converts the error with `From`. Types do not exist at runtime in TypeScript, so
+here you pass the function, as an optional first argument of `Result.do`, `Result.doAsync`
+and `Result.safeTry`:
+
+```typescript
+const CheckoutError = {
+  from: (error: OrderError | CatalogError): CheckoutError => ({ CheckoutFailed: { cause: error } }),
+};
+
+function checkout(input: Input): Promise<Result<OrderId, CheckoutError>> {
+  return Result.doAsync(CheckoutError.from, async (bind) => {
+    const order = bind(Order.create(input.email)); // OrderError -> CheckoutError
+    const product = bind(await findProduct(input.productId)); // CatalogError -> CheckoutError
+    if (product.soldOut) return Err({ CheckoutFailed: { cause: "sold out" } }); // goes out as it is
+    return Ok(order.id);
+  });
+}
+```
+
+- Only the error that leaves through `bind` or `yield*` is converted, once. A returned `Err`
+  is not.
+- An error type that `from` does not accept does not compile.
+- `from` is called as a plain function, so it cannot use `this`.
 
 ## Real-World Examples
 
@@ -752,6 +778,7 @@ match(result, {
 | `Result.do((bind) => …)` | Synchronous block with early return on the first `Err` |
 | `Result.doAsync(async (bind) => …)` | The same for an `async` block |
 | `Result.safeTry(function* () { … })` | Early return with `yield* r.safeUnwrap()` (sync or async) |
+| `Result.do(from, …)`, `doAsync(from, …)`, `safeTry(from, …)` | The same, and `from(error)` converts the error that leaves |
 
 ### Option<T>
 
